@@ -32,7 +32,7 @@ public partial class TripLengthFrequencyUISystem : ExtendedUISystemBase
     private const int kNumBins = 31;        // 0-1 km ... 29-30 km, 30+ km
     private const float kMetersPerBin = 1000f;
 
-    private int m_LastHour = -1;
+    private readonly StatisticsSampleGate m_SampleGate = new();
 
     private EntityQuery m_PathTripsQuery;
     private RawValueBinding m_uiResults;
@@ -101,6 +101,14 @@ public partial class TripLengthFrequencyUISystem : ExtendedUISystemBase
         return TimeSystem.kTicksPerDay / 32;
     }
 
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SampleGate.Reset();
+        ResetResults();
+        m_uiResults.Update();
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
@@ -109,10 +117,10 @@ public partial class TripLengthFrequencyUISystem : ExtendedUISystemBase
         int hour = currentDateTime.Hour;
 
         // Same cadence used by several TripsView panels: rebuild once per in-game hour.
-        if (m_LastHour == hour)
+        if (!m_SampleGate.IsDue(currentDateTime))
             return;
 
-        m_LastHour = hour;
+        m_SampleGate.Record(currentDateTime);
         ResetResults();
 
         NativeArray<Entity> paths = m_PathTripsQuery.ToEntityArray(Allocator.Temp);

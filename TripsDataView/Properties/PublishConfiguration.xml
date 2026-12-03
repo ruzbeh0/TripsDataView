@@ -64,17 +64,23 @@ This table shows the origin and destination of trips grouped by district. The ro
 	<!--Link to the forum post where the mod can be discussed-->
 	<ForumLink Value="https://forum.paradoxplaza.com/forum/threads/trips-view-mod.1720582/" />
 	<!--Version of the mod-->
-	<ModVersion Value="0.5" />
+	<ModVersion Value="0.6" />
 	<!--Recommended version of the base game to use the mod-->
-	<GameVersion Value="1.3.*" />
+	<GameVersion Value="1.7.*" />
 	<!--Dependency for the mod, can be set multiple times-->
 	<Dependency Id="" />
 	<!--Change log for new version. Single line or multi line. Supports minimal markdown subset-->
 	<ChangeLog>
-* Added District to District Desire Lines
-* Added Trip Length Frequency Distribution graph
-* Adjusted font sizes
-* Added transfer distribution graph
+* Updated compatibility with game version 1.7.0f1.
+* Fixed trip undercounting after long sleep, work and school activities, retained simple and ongoing final activity sequences, and prevented history-boundary wraparound.
+* Validated actual sampling coverage, including preceding lookback hours, and identified reloaded or interrupted sessions as partial observations.
+* Added separate hourly work-bound and work-related trip exports while preserving existing trip-purpose CSV columns; totals remain sampled transition estimates rather than confirmed completed journeys.
+* Corrected transit passenger counts for multi-carriage vehicles using the native carriage-aware counter, without counting the leading vehicle twice or treating cargo as passengers.
+* Reused daily-classification buffers and checked sampling cadence before expensive population/path snapshots and repeated file/binding work.
+* Corrected queued-autosave detection and wrote trip history only after successful city saves, preserving existing history on failed or cancelled saves.
+* Reset all panel/overlay state on city changes, scoped transit-file initialization to each city/date, and prevented older save completions from writing into a new city session.
+* Fixed midnight rollover and the first new-day sample, and retried temporarily locked history files without skipping sample intervals.
+* Corrected commute-minute conversion for Realistic Trips' live day length through an optional clock bridge, with native fallback when RT is unavailable.
 	</ChangeLog>
 	<!--External link. supported types are discord, github, youtube, twitch, x, paypal, patreon, buymeacoffee, kofi, crowdin, gitlab-->
 	<ExternalLink Type="github" Url="https://github.com/ruzbeh0/TripsDataView" />

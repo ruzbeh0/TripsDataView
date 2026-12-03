@@ -50,7 +50,7 @@ public partial class ODDesireLinesOverlaySystem : ExtendedUISystemBase
     private RawValueBinding m_uiSummary;
     private bool m_OverlayEnabled;
     private bool m_DataDirty = true;
-    private int m_LastHour = -1;
+    private readonly StatisticsSampleGate m_SampleGate = new();
     private int m_MaxFlow;
     private int m_TotalInterDistrictTrips;
 
@@ -116,14 +116,24 @@ public partial class ODDesireLinesOverlaySystem : ExtendedUISystemBase
         Mod.log.Info("ODDesireLinesOverlaySystem created.");
     }
 
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SampleGate.Reset();
+        m_DataDirty = true;
+        m_Districts.Clear(); m_DistrictsByName.Clear(); m_FlowCounts.Clear(); m_Flows.Clear();
+        m_MaxFlow = 0; m_TotalInterDistrictTrips = 0;
+        m_uiSummary.Update();
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
 
         DateTime now = World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
-        if (m_LastHour != now.Hour)
+        if (m_SampleGate.IsDue(now))
         {
-            m_LastHour = now.Hour;
+            m_SampleGate.Record(now);
             m_DataDirty = true;
         }
 

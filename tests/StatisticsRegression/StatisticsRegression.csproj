@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../TripsDataView/Systems/StatisticsSampleGate.cs" Link="Production/StatisticsSampleGate.cs" />
+    <Compile Include="../../TripsDataView/Systems/StatisticsClock.cs" Link="Production/StatisticsClock.cs" />
+  </ItemGroup>
+</Project>

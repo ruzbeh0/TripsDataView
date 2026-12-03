@@ -61,8 +61,8 @@ District-level matrix of trip origins and destinations, with outside-city/connec
 ## Mod metadata
 
 - **Mod ID**: 96619
-- **Version**: 0.5.2
-- **Game version target**: 1.6.*
+- **Version**: 0.6
+- **Game version target**: 1.7.*
 - **Forum**: [Trips View mod thread](https://forum.paradoxplaza.com/forum/threads/trips-view-mod.1720582/)
 - **GitHub**: [github.com/ruzbeh0/TripsDataView](https://github.com/ruzbeh0/TripsDataView)
 - **Discord**: [Channel link](https://discord.com/channels/1024242828114673724/1317339995413024860)

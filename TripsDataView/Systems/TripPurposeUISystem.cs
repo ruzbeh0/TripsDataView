@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using Colossal.UI.Binding;
 using Game.Agents;
 using Game.Citizens;
@@ -40,9 +40,13 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
     /// Holds info about trips purpose by hour
     /// </summary>
     /// 
-    private int previous_index = -1;
+    private readonly TripHistoryState m_History = new TripHistoryState();
+    private readonly StatisticsSampleGate m_SampleGate = new();
+    private readonly TripSampleCoverage m_Coverage = new();
+    private DateTime m_PreviousSampleDate;
+    private int previous_index { get => m_History.PreviousIndex; set => m_History.PreviousIndex = value; }
     private Dictionary<Entity, TravelPurpose> _CitizenToData = new Dictionary<Entity, TravelPurpose>();
-    private Dictionary<int, Purpose[]> _outputData = new Dictionary<int, Purpose[]>();
+    private Dictionary<int, Purpose[]> _outputData => m_History.Data;
     private const int samples_per_hour = 3;
     private struct TripPurposeInfo
     {
@@ -121,23 +125,20 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
         base.OnDestroy();
     }
 
-    public void SaveCimTravelPurposes()
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
     {
-        if (_outputData.Keys.Count() > 0)
-        {
-            CityConfigurationSystem m_CityConfigurationSystem = this.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
-
-            DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
-
-            string path = Path.Combine(Mod.outputPath, Mod.cim_travel_history);
-            jsonFileName = path +
-                "_" + m_CityConfigurationSystem.cityName + "_" + currentDateTime.DayOfYear + "_" + currentDateTime.Year + ".csv";
-
-            var json = JsonConvert.SerializeObject(_outputData);
-            Utils.createAndDeleteFiles(jsonFileName, json, Mod.cim_travel_history);
-            Mod.log.Info($"Saved Json file with {_outputData.Keys.Count()} keys");
-        } 
+        base.OnGamePreload(purpose, mode);
+        m_History.Reset();
+        m_SampleGate.Reset();
+        m_Coverage.Reset();
+        m_PreviousSampleDate = default;
+        _CitizenToData.Clear();
+        jsonFileName = null;
+        ResetResults();
+        m_uiResults.Update();
     }
+
+    internal TripHistorySnapshot CaptureTravelHistory(int maxFiles) => m_History.Capture(maxFiles);
 
     public override int GetUpdateInterval(SystemUpdatePhase phase)
     {
@@ -153,12 +154,12 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
 
         //ResetResults();
 
-        var results = m_TripPurposeQuery.ToEntityArray(Allocator.Temp);
+        DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
+        if (!m_SampleGate.IsDue(currentDateTime, samples_per_hour)) return;
 
         CityConfigurationSystem m_CityConfigurationSystem = this.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
         CitySystem m_CitySystem = this.World.GetOrCreateSystemManaged<CitySystem>();
 
-        DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
         int hour = currentDateTime.Hour;
         int minute_part = (int)Math.Floor(((float)currentDateTime.Minute) / (60 / samples_per_hour));
         int index = minute_part % (60/samples_per_hour) + hour*samples_per_hour;
@@ -181,6 +182,11 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
         jsonFileName = path +
             "_" + m_CityConfigurationSystem.cityName + "_" + currentDateTime.DayOfYear + "_" + currentDateTime.Year + ".csv";
 
+        if (!m_History.Prepare(jsonFileName))
+        {
+            return;
+        }
+
         if (!File.Exists(fileName))
         {
             string header = "hour,hbw,hbo,hbsch,nhb";
@@ -188,7 +194,7 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
         }
         else
         {
-            if (previous_index == -1)
+            if (previous_index == -1 || m_SampleGate.IsNewDate(currentDateTime))
             {
                 //Load existing data
                 using (StreamReader reader = new StreamReader(fileName))
@@ -219,405 +225,39 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
         }
 
         int parts = 36 * samples_per_hour;
+        using var results = m_TripPurposeQuery.ToEntityArray(Allocator.Temp);
 
-        if (previous_index != index)
+        if (m_SampleGate.IsDue(currentDateTime, samples_per_hour))
         {
-            previous_index = index;
-
-            if(File.Exists(jsonFileName) && index > 0 && _outputData.Keys.Count() == 0)
+            bool rollOverDay = m_History.IsDayRollover(index) || m_SampleGate.IsNewDate(currentDateTime);
+            if (m_PreviousSampleDate != default && currentDateTime.Date != m_PreviousSampleDate &&
+                currentDateTime.Date != m_PreviousSampleDate.AddDays(1))
+                m_Coverage.Reset();
+            if (rollOverDay)
             {
-                using (StreamReader r = new StreamReader(jsonFileName))
-                {
-                    string jsonR = r.ReadToEnd();
-                    _outputData = JsonConvert.DeserializeObject<Dictionary<int, Purpose[]>>(jsonR);
-
-                    Mod.log.Info($"Loaded Json file with {_outputData.Keys.Count()} keys");
-                }      
-            } 
-
-            //Citizen Purposes
-            int[] cimpurp = new int[(int)Purpose.Count];
-            int tourists = 0;
-
-            int total_hbo_17 = 0;
-            foreach (var cim in results)
-            {
-                Citizen data1;
-                TravelPurpose data2;
-
-                data2 = EntityManager.GetComponentData<TravelPurpose>(cim);
-                if (EntityManager.TryGetComponent<Citizen>(cim, out data1))
-                {
-                    Purpose[] purp;
-                    if (!_outputData.ContainsKey(cim.Index))
-                    {
-                        // 0 - (parts/3 - 1) YESTERDAY, (parts/3) to (parts - 1) TODAY
-                        purp = new Purpose[parts];
-                        purp[index + (parts/3)] = data2.m_Purpose;
-                        _outputData.Add(cim.Index, purp);
-                    }
-                    else
-                    {
-                        if (_outputData.TryGetValue(cim.Index, out purp))
-                        {
-                            if(purp.Length < parts)
-                            {
-                                purp = new Purpose[parts];
-                            }
-
-                            purp[index + (parts / 3)] = data2.m_Purpose;
-                            _outputData[cim.Index] = purp;
-                        }
-                    }
-
-                    if ((data1.m_State & CitizenFlags.Tourist) != 0)
-                    {
-                        tourists++;
-                    }
-                }
-            }
-
-            if (index == 0)
-            {
-                int[] hbw = new int[24];
-                int[] hbsch = new int[24];
-                int[] hbo = new int[24];
-                int[] nhb = new int[24];
-
-                int[] hw = new int[24];
-                int[] wh = new int[24];
-                int[] hsch = new int[24];
-                int[] schh = new int[24];
-                int[] ho = new int[24];
-                int[] oh = new int[24];
-                int[] oo = new int[24];
-                int[] wo = new int[24];
-                int[] ow = new int[24];
-                int[] osch = new int[24];
-                int[] scho = new int[24];
-
-                for (int h = 0; h < 24; h++)
-                {
-                    hbw[h] = 0;
-                    hbsch[h] = 0;
-                    hbo[h] = 0;
-                    nhb[h] = 0;
-                }
+                m_Coverage.PrepareReport();
+                var counts = new TripPurposeCounts();
+                int[] hbw = counts.hbw;
+                int[] hbo = counts.hbo;
+                int[] hbsch = counts.hbsch;
+                int[] nhb = counts.nhb;
+                int[] hw = counts.hw;
+                int[] wh = counts.wh;
+                int[] hsch = counts.hsch;
+                int[] schh = counts.schh;
+                int[] ho = counts.ho;
+                int[] oh = counts.oh;
+                int[] oo = counts.oo;
+                int[] wo = counts.wo;
+                int[] ow = counts.ow;
+                int[] osch = counts.osch;
+                int[] scho = counts.scho;
+                int[] workToSchool = counts.workToSchool;
 
                 Mod.log.Info($"Calculating Trips with {_outputData.Keys.Count()} keys");
 
-                foreach (var key in _outputData.Keys)
-                {
-                    Purpose[] purp = _outputData[key];
-                    if(purp.Length < parts)
-                    {
-                        continue;
-                    }
-                    Purpose prev = Purpose.PathFailed;
-                    int i = 0;
-                    List<Purpose> tpurp = new List<Purpose>();
-                    List<int> thour = new List<int>();
-                    while (i < parts)
-                    {
-                        Purpose current = purp[i];
-
-                        if (i < (parts - 1))
-                        {
-                            int j = i + 1;
-                            Purpose next = purp[j];
-
-                            while (current.Equals(next) && j < (parts - 1))
-                            {
-                                j++;
-                                next = purp[j];
-                            }
-
-                            if (!current.Equals(next))
-                            {
-                                if (!current.Equals(Purpose.None) && !current.Equals(prev))
-                                {
-                                    tpurp.Add(current);
-                                    thour.Add(i);
-                                    prev = current;
-                                }
-                            }
-
-                            i = j;
-                        }
-                        else
-                        {
-                            if (!current.Equals(purp[i - 1]))
-                            {
-                                //if (!current.Equals(Purpose.None) && !current.Equals(prev))
-                                if (!current.Equals(prev))
-                                {
-                                    tpurp.Add(current);
-                                    thour.Add(i);
-                                    prev = current;
-                                }
-                            }
-                            i++;
-                        }
-                    }
-
-                    if (tpurp.Count <= 2)
-                    {
-                        continue;
-                    }
-
-                    for (int k = 0; k < tpurp.Count; k++)
-                    {
-                        Purpose current = tpurp[k];
-                        Purpose previous;
-                        Purpose next;
-
-                        int previous_hour;
-                        int next_hour;
-
-                        if (k == 0)
-                        {
-                            previous = tpurp[tpurp.Count - 1];
-                            previous_hour = thour[thour.Count - 1];
-                        }
-                        else
-                        {
-                            previous = tpurp[k - 1];
-                            previous_hour = thour[k - 1];
-                        }
-
-                        if (k == (tpurp.Count - 1))
-                        {
-                            next = tpurp[0];
-                            next_hour = thour[0];
-                        }
-                        else
-                        {
-                            next = tpurp[k + 1];
-                            next_hour = thour[k + 1];
-                        }
-
-                        int h = thour[k];
-                        int hour_diff = h - previous_hour;
-                        if (previous_hour > h)
-                        {
-                            hour_diff += parts;
-                        }
-                        //Mod.log.Info($"{key},{h},{(h - (parts / 3)) /samples_per_hour},{current},{previous},{hour_diff}");
-                        int hbw_trip = 0;
-                        int hbo_trip = 0;
-                        if (h > (parts/3 - 1) && (hour_diff) < 20*(samples_per_hour / 2))
-                        {
-                            if ((h == (parts/3) && previous.Equals(next) && (next_hour == (parts/3 + 1))) || previous.Equals(current))
-                            {
-                                continue;
-                            }
-                            // Going to Work
-                            if (current.Equals(Purpose.GoingToWork))
-                            {
-                                if (h == (parts/3) && next_hour == (parts/3 + 1) && (next.Equals(Purpose.Sleeping) || (next.Equals(Purpose.GoingHome) && previous.Equals(Purpose.GoingHome))))
-                                {
-                                    continue;
-                                }
-                                if (previous.Equals(Purpose.Working))
-                                {
-                                    continue;
-                                }
-                                if (previous.Equals(Purpose.Sleeping) || previous.Equals(Purpose.None) || previous.Equals(Purpose.GoingHome))
-                                {
-                                    hbw[(h - (parts / 3)) / samples_per_hour]++;
-                                    hw[(h - (parts / 3)) / samples_per_hour]++;
-                                    hbw_trip++;
-                                }
-                                else
-                                {
-                                    nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                    ow[(h - (parts / 3)) / samples_per_hour]++;
-                                }
-                            }
-                            else
-                            {
-                                // For cases where status is "Working", but there is no "GoingToWork" status before between now and previous location
-                                if (current.Equals(Purpose.Working))
-                                {
-                                    if (next.Equals(Purpose.GoingToWork))
-                                    {
-                                        continue;
-                                    }
-                                    if (previous.Equals(Purpose.GoingHome) || previous.Equals(Purpose.Sleeping) || previous.Equals(Purpose.None))
-                                    {
-                                        hbw[(h - (parts / 3)) / samples_per_hour]++;
-                                        hw[(h - (parts / 3)) / samples_per_hour]++;
-                                        hbw_trip++;
-                                    }
-                                    else
-                                    {
-                                        if (!previous.Equals(Purpose.GoingToWork))
-                                        {
-                                            nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                            ow[(h - (parts / 3)) / samples_per_hour]++;
-                                        }
-                                    }
-                                }
-                                else
-                                {
-                                    if (current.Equals(Purpose.GoingToSchool))
-                                    {
-                                        if (previous.Equals(Purpose.GoingHome) || previous.Equals(Purpose.Sleeping) || previous.Equals(Purpose.None))
-                                        {
-                                            hbsch[(h - (parts / 3)) / samples_per_hour]++;
-                                            hsch[(h - (parts / 3)) / samples_per_hour]++;
-                                        }
-                                        else
-                                        {
-                                            nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                            osch[(h - (parts / 3)) / samples_per_hour]++;
-                                        }
-                                    }
-                                    else
-                                    {
-                                        // For cases where status is "Studying", but there is no "GoingToSchool" status before between now and previous location
-                                        if (current.Equals(Purpose.Studying))
-                                        {
-                                            if (previous.Equals(Purpose.Sleeping) || previous.Equals(Purpose.None))
-                                            {
-                                                hbsch[(h - (parts / 3)) / samples_per_hour]++;
-                                                hsch[(h - (parts / 3)) / samples_per_hour]++;
-                                            }
-                                            else
-                                            {
-                                                if (!previous.Equals(Purpose.GoingToSchool))
-                                                {
-                                                    nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                    osch[(h - (parts / 3)) / samples_per_hour]++;
-                                                }
-
-                                            }
-                                        }
-                                        else
-                                        {
-                                            //Going Home
-                                            if (current.Equals(Purpose.GoingHome))
-                                            {
-                                                if (h == (parts / 3) && next_hour == (parts / 3 + 1) && (next.Equals(previous) && hour_diff < samples_per_hour))
-                                                {
-                                                    continue;
-                                                }
-                                                if (previous.Equals(Purpose.Working) || (previous.Equals(Purpose.GoingToWork)))
-                                                {
-                                                    hbw[(h - (parts / 3)) / samples_per_hour]++;
-                                                    wh[(h - (parts / 3)) / samples_per_hour]++;
-                                                    hbw_trip++;
-                                                    //if ((next.Equals(Purpose.Sleeping) || next.Equals(Purpose.None) || next.Equals(Purpose.GoingToWork)))
-                                                    ////if ((next.Equals(Purpose.Sleeping) || next.Equals(Purpose.None) || next.Equals(Purpose.GoingToWork)) || (Math.Abs(next_hour - h) > samples_per_hour / 2))
-                                                    //{
-                                                    //    hbw[(h - (parts / 3)) / samples_per_hour]++;
-                                                    //    wh[(h - (parts / 3)) / samples_per_hour]++;
-                                                    //}
-                                                    //else
-                                                    //{
-                                                    //    nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                    //    wo[(h - (parts / 3)) / samples_per_hour]++;
-                                                    //}
-                                                }
-                                                else
-                                                {
-                                                    if (previous.Equals(Purpose.Studying) || previous.Equals(Purpose.GoingToSchool))
-                                                    {
-                                                        hbsch[(h - (parts / 3)) / samples_per_hour]++;
-                                                        schh[(h - (parts / 3)) / samples_per_hour]++;
-                                                        //if ((next.Equals(Purpose.Sleeping) || next.Equals(Purpose.None)) || (Math.Abs(next_hour - h) > samples_per_hour / 2))
-                                                        //if ((next.Equals(Purpose.Sleeping) || next.Equals(Purpose.None)))
-                                                        //{
-                                                        //    hbsch[(h - (parts / 3)) / samples_per_hour]++;
-                                                        //    schh[(h - (parts / 3)) / samples_per_hour]++;
-                                                        //}
-                                                        //else
-                                                        //{
-                                                        //    nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                        //    scho[(h - (parts / 3)) / samples_per_hour]++;
-                                                        //}
-                                                    }
-                                                    else
-                                                    {
-                                                        if (previous.Equals(Purpose.Sleeping))
-                                                        {
-                                                            continue;
-                                                        }
-                                                        if ((next.Equals(Purpose.Sleeping) || next.Equals(Purpose.None)) || (Math.Abs(next_hour - h) > samples_per_hour / 2))
-                                                        {
-                                                            hbo[(h - (parts / 3)) / samples_per_hour]++;
-                                                            oh[(h - (parts / 3)) / samples_per_hour]++;
-                                                            hbo_trip++;
-                                                        }
-                                                        else
-                                                        {
-                                                            if (!previous.Equals(Purpose.None) && !previous.Equals(Purpose.Sleeping) && !next.Equals(Purpose.GoingHome) && !next.Equals(Purpose.GoingToWork) && !next.Equals(Purpose.GoingToSchool))
-                                                            {
-                                                                if ((Math.Abs(next_hour - h) > samples_per_hour))
-                                                                {
-                                                                    hbo[(h - (parts / 3)) / samples_per_hour]++;
-                                                                    oh[(h - (parts / 3)) / samples_per_hour]++;
-                                                                    hbo_trip++;
-                                                                }
-                                                                else
-                                                                {
-                                                                    nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                                    oo[(h - (parts / 3)) / samples_per_hour]++;
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            else
-                                            {
-                                                if (current.Equals(Purpose.None) || next.Equals(Purpose.GoingHome) || next.Equals(Purpose.GoingToWork) || next.Equals(Purpose.GoingToSchool))
-                                                {
-                                                    continue;
-                                                }
-                                                if (previous.Equals(Purpose.Sleeping) || previous.Equals(Purpose.None) || previous.Equals(Purpose.GoingHome))
-                                                {
-                                                    if (!current.Equals(Purpose.Sleeping))
-                                                    {
-                                                        if (!(current.Equals(Purpose.GoingToSchool) || current.Equals(Purpose.GoingToWork) || current.Equals(Purpose.Studying) || current.Equals(Purpose.Working)))
-                                                        {
-                                                            hbo[(h - (parts / 3)) / samples_per_hour]++;
-                                                            ho[(h - (parts / 3)) / samples_per_hour]++;
-                                                            hbo_trip++;
-                                                        }
-                                                    }
-                                                }
-                                                else if (previous.Equals(Purpose.Working) || previous.Equals(Purpose.GoingToWork))
-                                                {
-                                                    if (!(current.Equals(Purpose.GoingToSchool) || current.Equals(Purpose.GoingToWork) || current.Equals(Purpose.Studying) || current.Equals(Purpose.Working)))
-                                                    {
-                                                        nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                        wo[(h - (parts / 3)) / samples_per_hour]++;
-                                                    }
-                                                }
-                                                else if (previous.Equals(Purpose.Studying) || previous.Equals(Purpose.GoingToSchool))
-                                                {
-                                                    if (!(current.Equals(Purpose.GoingToSchool) || current.Equals(Purpose.GoingToWork) || current.Equals(Purpose.Studying) || current.Equals(Purpose.Working)))
-                                                    {
-                                                        nhb[(h - (parts / 3)) / samples_per_hour]++;
-                                                        scho[(h - (parts / 3)) / samples_per_hour]++;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if((h - (parts/3))/samples_per_hour == 17)
-                        {
-                            total_hbo_17 += hbo_trip;
-                        }
-                        //Mod.log.Info($"{key},{h},{(h - (parts / 3)) / samples_per_hour},{current},{previous},hour_diff:{hour_diff},hbw:{hbw_trip},hbo:{hbo_trip}");
-                    }
-                    thour = null;
-                    tpurp = null;
-                }
+                foreach (var purposes in _outputData.Values)
+                    TripPurposeCounter.Accumulate(purposes, m_Coverage, counts);
 
                 Dictionary<int, Purpose[]> _outputDataTemp = new Dictionary<int, Purpose[]>();
                 int[] keys = _outputData.Keys.ToArray<int>();
@@ -630,13 +270,7 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
                         {
                             continue;
                         }
-                        for (int h = 0; h < (parts/3); h++)
-                        {
-                            purp[h] = purp[h + (2/3)*parts];
-                            purp[h + (parts/3)] = 0;
-                            purp[h + (2 / 3) * parts] = 0;
-                            _outputData[key] = purp;
-                        }
+                        TripHistoryState.RollOver(purp);
                     }
                 }
 
@@ -644,6 +278,25 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
                 float total_hbo = 0f;
                 float total_hbsch = 0f;
                 float total_nhb = 0f;
+
+                // Keep the original four-category CSV compatible. Work totals
+                // overlap those categories and belong in a separate export.
+                string workFile = Path.Combine(Mod.outputPath, "work_trips_" +
+                    m_CityConfigurationSystem.cityName + "_" + currentDateTime.DayOfYear +
+                    "_" + currentDateTime.Year + ".csv");
+                var workCsv = new System.Text.StringBuilder("hour,home_based_work,work_bound,work_related,samples_observed,samples_expected,lookback_samples_observed,lookback_samples_expected,partial\n");
+                int totalWorkBound = 0, totalWorkRelated = 0;
+                for (int h = 0; h < 24; h++)
+                {
+                    int bound = hw[h] + ow[h];
+                    int related = hbw[h] + ow[h] + wo[h] + workToSchool[h];
+                    totalWorkBound += bound;
+                    totalWorkRelated += related;
+                    workCsv.AppendLine($"{h},{hbw[h]},{bound},{related},{m_Coverage.DailySamples},72,{m_Coverage.LookbackSamples},36,{m_Coverage.Partial}");
+                }
+                Utils.WriteAndPrune(workFile, workCsv.ToString(), "work_trips_", setting.numOutputs);
+                Mod.log.Info($"Work trip estimates: work-bound={totalWorkBound}, work-related={totalWorkRelated}, daily samples={m_Coverage.DailySamples}/72, lookback samples={m_Coverage.LookbackSamples}/36, partial={m_Coverage.Partial}. " +
+                    "Purpose transitions sampled every 20 minutes; includes inferred legs, not confirmed completed journeys.");
 
                 using (StreamWriter sw = File.AppendText(fileName))
                 {
@@ -681,8 +334,54 @@ public partial class TripPurposeUISystem : ExtendedUISystemBase
                 //    }
                 //}
             }
+            if (rollOverDay) m_Coverage.RollOver();
+            //Citizen Purposes
+            int[] cimpurp = new int[(int)Purpose.Count];
+            int tourists = 0;
+
+            foreach (var cim in results)
+            {
+                Citizen data1;
+                TravelPurpose data2;
+
+                data2 = EntityManager.GetComponentData<TravelPurpose>(cim);
+                if (EntityManager.TryGetComponent<Citizen>(cim, out data1))
+                {
+                    Purpose[] purp;
+                    if (!_outputData.ContainsKey(cim.Index))
+                    {
+                        // 0 - (parts/3 - 1) YESTERDAY, (parts/3) to (parts - 1) TODAY
+                        purp = new Purpose[parts];
+                        purp[index + (parts/3)] = data2.m_Purpose;
+                        _outputData.Add(cim.Index, purp);
+                    }
+                    else
+                    {
+                        if (_outputData.TryGetValue(cim.Index, out purp))
+                        {
+                            if(purp.Length < parts)
+                            {
+                                purp = new Purpose[parts];
+                            }
+
+                            purp[index + (parts / 3)] = data2.m_Purpose;
+                            _outputData[cim.Index] = purp;
+                        }
+                    }
+
+                    if ((data1.m_State & CitizenFlags.Tourist) != 0)
+                    {
+                        tourists++;
+                    }
+                }
+            }
+
+            previous_index = index;
+            m_Coverage.Record(index);
+            m_PreviousSampleDate = currentDateTime.Date;
         }
 
+        m_SampleGate.Record(currentDateTime, samples_per_hour);
         m_uiResults.Update();
     }
 

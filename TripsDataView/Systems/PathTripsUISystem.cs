@@ -50,6 +50,7 @@ public partial class PathTripsUISystem : ExtendedUISystemBase
     /// </summary>
     /// 
     private int previous_index = -1;
+    private readonly StatisticsSampleGate m_SampleGate = new();
 
     // NEW: histogram of pedestrian trip lengths (meters)
     private struct PedTripLenInfo
@@ -325,18 +326,32 @@ public partial class PathTripsUISystem : ExtendedUISystemBase
 
 
 
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SampleGate.Reset();
+        previous_index = -1;
+        ResetResults();
+        m_uiResults.Update();
+        m_uiPKTResults.Update();
+        m_uiTransfersResults.Update();
+        m_uiTransferDistributionResults.Update();
+        m_uiPedLenResults.Update();
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
 
         Setting setting = Mod.setting;
 
-        var results = m_PathTripsQuery.ToEntityArray(Allocator.Temp);
 
         DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
+        if (!m_SampleGate.IsDue(currentDateTime)) return;
+        using var results = m_PathTripsQuery.ToEntityArray(Allocator.Temp);
         int index = currentDateTime.Hour;
 
-        if (previous_index != index)
+        if (m_SampleGate.IsDue(currentDateTime))
         {
             previous_index = index;
 
@@ -624,6 +639,7 @@ public partial class PathTripsUISystem : ExtendedUISystemBase
             }
 
             // ---------------- push UI bindings -----------------------------
+            m_SampleGate.Record(currentDateTime);
             m_uiResults.Update();
             m_uiPKTResults.Update();
             m_uiTransfersResults.Update();
@@ -672,6 +688,11 @@ public partial class PathTripsUISystem : ExtendedUISystemBase
 
     private void ResetResults()
     {
+        for (int i = 0; i < m_Results.Length; i++) m_Results[i] = new LinkedTripsInfo(i);
+        for (int i = 0; i < m_TransfersResults.Length; i++) m_TransfersResults[i] = new TransferInfo(i);
+        for (int i = 0; i < m_TransferDistributionResults.Length; i++)
+            m_TransferDistributionResults[i] = new TransferDistributionInfo(i);
+        for (int i = 0; i < m_PedLenResults.Length; i++) m_PedLenResults[i] = new PedTripLenInfo(i + 1);
         for (int i = 0; i < m_PKTResults.Length; i++)
         {
             m_PKTResults[i] = new PKTInfo(i);

@@ -1,42 +1,38 @@
-﻿using System;
-using System.IO;
-using Game.Serialization;        // <-- important
+using System;
+using Colossal.Serialization.Entities;
 using Game;
-using Unity.Entities;
+using Game.Serialization;
 
 namespace TripsDataView.Systems
 {
     public partial class TripPurposeTempFileSaveSystem : GameSystemBase
     {
-        protected override void OnCreate()
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
         {
-            base.OnCreate();
+            base.OnGamePreload(purpose, mode);
+            TripHistorySaveOperation.Reset();
         }
 
         protected override void OnUpdate()
         {
-            // Grab the SaveGameSystem that is orchestrating this Serialize pass
-            var saveGame = World.GetOrCreateSystemManaged<SaveGameSystem>();
+            var operation = TripHistorySaveOperation.Current;
+            var settings = Mod.setting;
+            if (operation == null || settings == null ||
+                (operation.IsAutoSave && !settings.saveDuringAutoSaves))
+                return;
 
-            bool isAutoSave = false;
+            var saveGame = World.GetExistingSystemManaged<SaveGameSystem>();
+            if (saveGame == null || saveGame.context.purpose != Purpose.SaveGame)
+                return;
 
-            // If the stream is a file, inspect its name: autosaves usually include "AutoSave"
-            if (saveGame?.stream is FileStream fs)
+            try
             {
-                var fname = Path.GetFileName(fs.Name);
-                if (!string.IsNullOrEmpty(fname))
-                    isAutoSave = fname.IndexOf("AutoSave", StringComparison.OrdinalIgnoreCase) >= 0;
+                var history = World.GetExistingSystemManaged<TripPurposeUISystem>();
+                TripHistorySaveOperation.Stage(operation, history?.CaptureTravelHistory(settings.numOutputs));
             }
-
-            // Optional user toggle (added in step 2)
-            var setting = Mod.setting;
-            bool allowOnAutoSaves = setting?.saveDuringAutoSaves == true;
-
-            if (!isAutoSave || allowOnAutoSaves)
+            catch (Exception ex)
             {
-                World.DefaultGameObjectInjectionWorld
-                    .GetOrCreateSystemManaged<TripPurposeUISystem>()
-                    .SaveCimTravelPurposes();
+                Mod.log.Error(ex, "Unable to prepare trip purpose history for saving.");
             }
         }
     }

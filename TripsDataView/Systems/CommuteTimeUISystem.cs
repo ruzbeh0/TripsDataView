@@ -40,6 +40,7 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
     /// </summary>
     /// 
     private int previous_index = -1;
+    private readonly StatisticsSampleGate m_SampleGate = new();
     private struct CommuteByTimeBinInfo
     {
         public double TimeBin;
@@ -126,6 +127,16 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
         return TimeSystem.kTicksPerDay / 64;
     }
 
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SampleGate.Reset();
+        StatisticsClock.Reset();
+        previous_index = -1;
+        ResetResults();
+        m_uiResults.Update();
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
@@ -134,12 +145,14 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
 
         //ResetResults();
 
-        var results = m_CommuteTimeQuery.ToEntityArray(Allocator.Temp);
 
         DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
+        int ticksPerDay = StatisticsClock.GetTicksPerDay();
+        if (!m_SampleGate.IsDue(currentDateTime, 1, ticksPerDay)) return;
+        using var results = m_CommuteTimeQuery.ToEntityArray(Allocator.Temp);
         int index = currentDateTime.Hour;
 
-        if (previous_index != index)
+        if (m_SampleGate.IsDue(currentDateTime, 1, ticksPerDay))
         {
             previous_index = index;
 
@@ -153,14 +166,14 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
 
                 if (EntityManager.TryGetComponent<Worker>(veh, out data1))
                 {
-                    float commute = 24f * 60f * 60f * (data1.m_LastCommuteTime / TimeSystem.kTicksPerDay);
+                    float commute = StatisticsClock.CommuteMinutes(data1.m_LastCommuteTime, ticksPerDay);
 
                     int b = (int)Math.Floor(commute / minutes_in_bin);
                     if (b > (bin_size - 1))
                     {
                         b = bin_size - 1;
                     }
-                    commute_10min_bins[b,data1.m_Level]++;
+                    commute_10min_bins[b, Math.Min(4, (int)data1.m_Level)]++;
                 }
             }
 
@@ -184,6 +197,7 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
             
         }
 
+        m_SampleGate.Record(currentDateTime, 1, ticksPerDay);
         m_uiResults.Update();
     }
 
@@ -191,7 +205,7 @@ public partial class CommuteTimeUISystem : ExtendedUISystemBase
     {
         for (int i = 0; i < m_Results.Length; i++)
         {
-            m_Results[i] = new CommuteByTimeBinInfo(i);
+            m_Results[i] = new CommuteByTimeBinInfo(i * 10);
         }
         //Plugin.Log("reset",true);
     }

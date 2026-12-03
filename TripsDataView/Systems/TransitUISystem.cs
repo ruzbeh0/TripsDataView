@@ -43,6 +43,8 @@ public partial class TransitUISystem : ExtendedUISystemBase
     /// </summary>
     /// 
     private int previous_index = -1;
+    private readonly StatisticsSampleGate m_SampleGate = new();
+    private string m_LoadedTransitFile;
     float standard_ticksPerDay = 262144f;
     private struct TransitByHourInfo
     {
@@ -179,7 +181,8 @@ public partial class TransitUISystem : ExtendedUISystemBase
                     ComponentType.ReadOnly<VehicleModel>(),
                     ComponentType.ReadOnly<RouteNumber>(),
                     ComponentType.ReadOnly<PrefabRef>(),
-                }
+                },
+            None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Temp>() }
         });
         RequireForUpdate(m_TransitQuery);
 
@@ -234,6 +237,18 @@ public partial class TransitUISystem : ExtendedUISystemBase
         return TimeSystem.kTicksPerDay / 32;
     }
 
+    protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+    {
+        base.OnGamePreload(purpose, mode);
+        m_SampleGate.Reset();
+        previous_index = -1;
+        m_LoadedTransitFile = null;
+        ResetResults();
+        m_uiTransitPaxResults.Update();
+        m_uiTransitWaitingResults.Update();
+        m_uiTransitUnlinkedResults.Update();
+    }
+
     protected override void OnUpdate()
     {
         base.OnUpdate();
@@ -242,11 +257,13 @@ public partial class TransitUISystem : ExtendedUISystemBase
 
         //ResetResults();
 
-        var results = m_TransitQuery.ToEntityArray(Allocator.Temp);
 
         CityConfigurationSystem m_CityConfigurationSystem = this.World.GetOrCreateSystemManaged<CityConfigurationSystem>();
 
         DateTime currentDateTime = this.World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
+        if (!m_SampleGate.IsDue(currentDateTime)) return;
+        if (m_SampleGate.IsNewDate(currentDateTime)) { previous_index = -1; ResetResults(); }
+        using var results = m_TransitQuery.ToEntityArray(Allocator.Temp);
         int index = currentDateTime.Hour;
 
         //string path = Path.Combine(Mod.outputPath, Mod.transit_waiting);
@@ -272,7 +289,7 @@ public partial class TransitUISystem : ExtendedUISystemBase
         }
         else
         {
-            if (previous_index == -1)
+            if (!string.Equals(m_LoadedTransitFile, fileNameTransitPax, StringComparison.Ordinal))
             {
                 //Load existing data
                 using (StreamReader reader = new StreamReader(fileNameTransitPax))
@@ -310,7 +327,9 @@ public partial class TransitUISystem : ExtendedUISystemBase
             }  
         }
 
-        if (previous_index != index)
+        m_LoadedTransitFile = fileNameTransitPax;
+
+        if (m_SampleGate.IsDue(currentDateTime))
         {
             previous_index = index;
             int bus = 0;
@@ -334,14 +353,15 @@ public partial class TransitUISystem : ExtendedUISystemBase
                 PrefabRef prefab;
                 TransportLineData transportLineData;
                 TransportLine transportLine;
-                VehicleModel vehicleModel;
-                PublicTransportVehicleData publicTransportVehicleData;
 
                 transportLine = EntityManager.GetComponentData<TransportLine>(veh);
                 prefab = EntityManager.GetComponentData<PrefabRef>(veh);
 
                 if (EntityManager.TryGetComponent<TransportLineData>(prefab.m_Prefab, out transportLineData))
                 {
+                    // The shared vanilla counter reports cargo units for cargo
+                    // routes; those must never enter passenger statistics.
+                    if (!transportLineData.m_PassengerTransport || transportLineData.m_CargoTransport) continue;
                     DynamicBuffer<RouteWaypoint> waypoints = EntityManager.GetBuffer<RouteWaypoint>(veh);
 
                     int mode = 0;
@@ -385,45 +405,19 @@ public partial class TransitUISystem : ExtendedUISystemBase
                         }
                     }
 
-                    if (TryGetPrimaryVehiclePrefab(veh, out var primaryPrefab) &&
-                        EntityManager.TryGetComponent<PublicTransportVehicleData>(primaryPrefab, out publicTransportVehicleData))
+                    // Match the game's line UI: LayoutElement includes the lead
+                    // vehicle, so do not count the lead separately from its cars.
+                    int passengers = 0, capacity = 0;
+                    Game.UI.InGame.TransportUIUtils.GetRouteVehiclesCount(EntityManager, veh, ref passengers, ref capacity);
+                    switch (transportLineData.m_TransportType)
                     {
-                        DynamicBuffer<RouteVehicle> vehicles = EntityManager.GetBuffer<RouteVehicle>(veh);
-
-                        for (int i = 0; i < vehicles.Length; i++)
-                        {
-                            RouteVehicle vehicle = vehicles[i];
-
-                            DynamicBuffer<Passenger> pax = EntityManager.GetBuffer<Passenger>(vehicle.m_Vehicle);
-                            if (transportLineData.m_TransportType.Equals(TransportType.Bus))
-                            {
-                                bus += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Subway))
-                            {
-                                subway += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Tram))
-                            {
-                                tram += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Train))
-                            {
-                                train += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Airplane))
-                            {
-                                airplane += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Ship))
-                            {
-                                ship += pax.Length;
-                            }
-                            if (transportLineData.m_TransportType.Equals(TransportType.Ferry))
-                            {
-                                ferry += pax.Length;
-                            }
-                        }
+                        case TransportType.Bus: bus += passengers; break;
+                        case TransportType.Subway: subway += passengers; break;
+                        case TransportType.Tram: tram += passengers; break;
+                        case TransportType.Train: train += passengers; break;
+                        case TransportType.Airplane: airplane += passengers; break;
+                        case TransportType.Ship: ship += passengers; break;
+                        case TransportType.Ferry: ferry += passengers; break;
                     }
 
                 }
@@ -484,37 +478,16 @@ public partial class TransitUISystem : ExtendedUISystemBase
             }
         }
 
+        m_SampleGate.Record(currentDateTime);
         m_uiTransitPaxResults.Update();
         m_uiTransitWaitingResults.Update();
-    }
-
-    private bool TryGetPrimaryVehiclePrefab(Entity e, out Entity primaryPrefab)
-    {
-        primaryPrefab = Entity.Null;
-
-        if (EntityManager.TryGetBuffer<VehicleModel>(e, true, out var vehicleModels) && vehicleModels.Length > 0)
-        {
-            // Prefer the first non-null primary prefab in the buffer
-            for (int i = 0; i < vehicleModels.Length; i++)
-            {
-                var vm = vehicleModels[i];
-                if (vm.m_PrimaryPrefab != Entity.Null)
-                {
-                    primaryPrefab = vm.m_PrimaryPrefab;
-                    break;
-                }
-            }
-
-            // Fallback to element 0 even if the loop didn’t find a non-null (defensive)
-            if (primaryPrefab == Entity.Null)
-                primaryPrefab = vehicleModels[0].m_PrimaryPrefab;
-        }
-
-        return primaryPrefab != Entity.Null;
+        m_uiTransitUnlinkedResults.Update();
     }
 
     private void ResetResults()
     {
+        for (int i = 0; i < m_TransitWaitingResults.Length; i++) m_TransitWaitingResults[i] = new WaitingTimeBinInfo(i);
+        for (int i = 0; i < m_TransitUnlinkedResults.Length; i++) m_TransitUnlinkedResults[i] = new UnlinkedTripsInfo(i);
         for (int i = 0; i < m_TransitPaxResults.Length; i++)
         {
             m_TransitPaxResults[i] = new TransitByHourInfo(i);

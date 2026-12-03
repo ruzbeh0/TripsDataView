@@ -57,7 +57,7 @@ namespace TripsDataView.Systems
         private readonly Dictionary<string, int> mNameToIdx = new();
         private readonly Dictionary<int, string> mIdxToName = new();
 
-        private int m_LastHour = -1;
+        private readonly StatisticsSampleGate m_SampleGate = new();
 
         // --- Geometric district cache ---
         private struct DistrictPoly
@@ -113,6 +113,16 @@ namespace TripsDataView.Systems
 
         public override int GetUpdateInterval(SystemUpdatePhase phase) => TimeSystem.kTicksPerDay / 32;
 
+        protected override void OnGamePreload(Colossal.Serialization.Entities.Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_SampleGate.Reset();
+            m_Cache.Clear(); mNameToIdx.Clear(); mIdxToName.Clear(); m_Entries.Clear();
+            m_DistrictPolys.Clear();
+            m_uiResults.Update();
+            m_uiDistricts.Update();
+        }
+
         protected override void OnUpdate()
         {
             base.OnUpdate();
@@ -127,9 +137,9 @@ namespace TripsDataView.Systems
             m_SpawnLocLookup.Update(ref CheckedStateRef);
             m_TransformLookup.Update(ref CheckedStateRef);
 
-            var nowHour = World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime().Hour;
-            if (m_LastHour == nowHour) return; // min 1/h
-            m_LastHour = nowHour;
+            var now = World.GetExistingSystemManaged<TimeSystem>().GetCurrentDateTime();
+            if (!m_SampleGate.IsDue(now)) return;
+            m_SampleGate.Record(now);
 
             m_Cache.Clear(); mNameToIdx.Clear(); mIdxToName.Clear(); m_Entries.Clear();
 

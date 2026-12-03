@@ -10,6 +10,7 @@ using Game.Settings;
 using Game.Simulation;
 using HarmonyLib;
 using TripsDataView.Systems;
+using System;
 using System.Linq;
 using System.IO;
 using Unity.Entities;
@@ -47,6 +48,7 @@ namespace TripsDataView
         {
             // Log entry for debugging purposes
             log.Info(nameof(OnLoad));
+            TripHistorySaveOperation.Reset();
             Instance = this;
             // Try to fetch the mod asset from the mod manager
             setting = new Setting(this);
@@ -58,6 +60,15 @@ namespace TripsDataView
             setting.RegisterInOptionsUI();
             AssetDatabase.global.LoadSettings(nameof(TripsDataView), setting, new Setting(this));
 
+            try
+            {
+                new Harmony(harmonyId).PatchAll(typeof(Mod).Assembly);
+            }
+            catch (Exception ex)
+            {
+                log.Error(ex, "Failed to install Harmony patches.");
+            }
+
             // Load localization
             GameManager.instance.localizationManager.AddSource("en-US", new LocaleEN(setting));
 
@@ -66,6 +77,7 @@ namespace TripsDataView
             {
                 Directory.CreateDirectory(outputPath);
             }
+            Utils.deleteTransientFiles(cim_travel_history);
 
             // Register custom update systems for UI updates
             updateSystem.UpdateAt<TripsDataView.Systems.TransitUISystem>(SystemUpdatePhase.UIUpdate);
@@ -82,6 +94,7 @@ namespace TripsDataView
         public void OnDispose()
         {
             log.Info(nameof(OnDispose));
+            TripHistorySaveOperation.Reset();
             //World.DefaultGameObjectInjectionWorld.GetOrCreateSystemManaged<TripPurposeUISystem>().SaveCimTravelPurposes();
 
             // Log entry for debugging purposes

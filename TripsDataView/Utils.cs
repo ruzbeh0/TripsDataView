@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.Remoting.Messaging;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -12,16 +11,12 @@ namespace TripsDataView
     {
         public static void createAndDeleteFiles(string fileName, string header, string fileNamePattern)
         {
-            if (File.Exists(fileName))
-            {
-                File.Delete(fileName);
-            }
+            WriteAndPrune(fileName, header, fileNamePattern, Mod.setting.numOutputs);
+        }
 
-            //Mod.log.Info($"Creating file: {fileName}");
-            using (StreamWriter sw = File.AppendText(fileName))
-            {
-                sw.WriteLine(header);
-            }
+        internal static void WriteAndPrune(string fileName, string header, string fileNamePattern, int maxFiles)
+        {
+            WriteAllTextAtomically(fileName, header + Environment.NewLine);
 
             // Get the files
             DirectoryInfo info = new DirectoryInfo(Mod.outputPath);
@@ -33,7 +28,7 @@ namespace TripsDataView
                 return f1.CreationTime.CompareTo(f2.CreationTime);
             });
 
-            while (files.Length > Mod.setting.numOutputs)
+            while (files.Length > Math.Max(1, maxFiles))
             {
                 Mod.log.Info($"Deleting: {files[0].FullName}");
                 File.Delete(files[0].FullName);
@@ -47,6 +42,66 @@ namespace TripsDataView
                 {
                     return f1.CreationTime.CompareTo(f2.CreationTime);
                 });
+            }
+        }
+
+        public static void deleteTransientFiles(string fileNamePattern)
+        {
+            if (!Directory.Exists(Mod.outputPath))
+            {
+                return;
+            }
+
+            DeleteFiles(fileNamePattern + "*.corrupt-*");
+            DeleteFiles(fileNamePattern + "*.tmp");
+        }
+
+        private static void DeleteFiles(string searchPattern)
+        {
+            FileInfo[] files = new DirectoryInfo(Mod.outputPath).GetFiles(searchPattern);
+            for (int i = 0; i < files.Length; i++)
+            {
+                try
+                {
+                    files[i].Delete();
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private static void WriteAllTextAtomically(string fileName, string contents)
+        {
+            string directory = Path.GetDirectoryName(fileName);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            string tempFileName = Path.Combine(
+                string.IsNullOrEmpty(directory) ? "." : directory,
+                Path.GetFileName(fileName) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+
+            try
+            {
+                File.WriteAllText(tempFileName, contents, Encoding.UTF8);
+
+                if (File.Exists(fileName))
+                {
+                    File.Replace(tempFileName, fileName, null);
+                }
+                else
+                {
+                    File.Move(tempFileName, fileName);
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempFileName))
+                {
+                    File.Delete(tempFileName);
+                }
             }
         }
     }
